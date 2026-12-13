@@ -1,0 +1,28 @@
+task: HotpotQA
+data:
+  path: data/datasets/hotpot_train_v1.1.json
+  manifest: data/hotpotqa_acceptance.json
+  count: 3
+  seed: 42
+workflow: direct
+concurrency: 4
+
+model:
+  base_url: https://offline.invalid/v1
+  name: offline-chat
+  version: v1
+  api_key_env: OPENAI_API_KEY
+  decoding:
+    temperature: 0
+    max_tokens: 64
+
+offline_responses:
+  5a7bb1315542997c3ec97253:
+    prediction: John Doman
+    usage: {prompt_tokens: 800, completion_tokens: 20, total_tokens: 820}
+  5ae03a3655429942ec259c50:
+    prediction: David Smith
+    usage: {prompt_tokens: 260, completion_tokens: 15, total_tokens: 275}
+  5ab77e6655429928e1fe385d:
+    prediction: London
+    usage: {prompt_tokens: 140, completion_tokens: 40, total_tokens: 180}
