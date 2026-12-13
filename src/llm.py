@@ -4,6 +4,7 @@
 # @Desc    : Shared Chat Completions client and per-execution call records.
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -23,6 +24,7 @@ class ExecutionLLM:
     node_id: str
     execution_id: str
     decoding: dict = field(default_factory=dict)
+    on_call: Callable[[dict], None] | None = None
     calls: list[dict] = field(default_factory=list, init=False)
 
     async def __call__(self, system_prompt: str, problem: str) -> str:
@@ -75,3 +77,6 @@ class ExecutionLLM:
             if isinstance(error, APIStatusError):
                 call["response"] = error.body
             raise
+        finally:
+            if self.on_call is not None:
+                self.on_call(call)
