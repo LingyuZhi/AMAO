@@ -1,0 +1,12 @@
+{
+  "dataset": "HotpotQA",
+  "version": "v1.1",
+  "split": "train",
+  "setting": "distractor",
+  "seed": 42,
+  "query_ids": [
+    "5a7bb1315542997c3ec97253",
+    "5ae03a3655429942ec259c50",
+    "5ab77e6655429928e1fe385d"
+  ]
+}
