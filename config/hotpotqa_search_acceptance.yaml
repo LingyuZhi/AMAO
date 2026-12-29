@@ -1,0 +1,208 @@
+task: HotpotQA
+round_id: 1
+offline: true
+workflow: direct
+concurrency: 2
+
+data:
+  path: data/datasets/hotpot_train_v1.1.json
+  acceptance_path: data/hotpotqa_acceptance.json
+  count: 2
+  seed: 42
+  rerun_count: 1
+  rerun_seed: 43
+
+orchestrator:
+  base_url: https://offline.invalid/v1
+  name: offline-orchestrator
+  version: v1
+  api_key_env: VLLM_API_KEY
+  decoding: {max_tokens: 16384}
+
+executor:
+  base_url: https://offline.invalid/v1
+  name: offline-executor
+  version: v1
+  api_key_env: OPENAI_API_KEY
+  decoding:
+    extra_body:
+      thinking: {type: disabled}
+
+search:
+  seed: 42
+  max_nodes: 9
+  max_depth: 3
+  max_children: 3
+  max_proposals: 18
+  max_proposals_per_node: 6
+  max_calls_per_workflow: 8
+  lambda_values: [0, 0.05, 0.10]
+  beta: 0.2
+  quality_target: 1.0
+  cost_multipliers: [1, 2, 4]
+
+offline_responses:
+  orchestrator:
+    5ab739f5554299110f219ad3:
+      - prediction: |
+          <modification>Use AnswerGenerate to identify evidence before giving the answer.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              result = await self.answer_generate(input=problem)
+              return result["answer"]
+          </graph>
+          <prompt></prompt>
+        reasoning_content: STOP
+        usage: &edit_usage
+          prompt_tokens: 2000
+          completion_tokens: 300
+          total_tokens: 2300
+          completion_tokens_details: {reasoning_tokens: 50}
+      - prediction: |
+          <modification>Ask for the shortest shared attribute in the direct instruction.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              result = await self.custom(input=problem, instruction=prompt_custom.SYSTEM_PROMPT)
+              return result["response"]
+          </graph>
+          <prompt>
+          SYSTEM_PROMPT = "Use only the articles. Give the shortest term for the shared attribute."
+          </prompt>
+        usage: *edit_usage
+      - prediction: |
+          <modification>Ask the executor to quote a phrase common to both descriptions.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              result = await self.custom(input=problem, instruction=prompt_custom.SYSTEM_PROMPT)
+              return result["response"]
+          </graph>
+          <prompt>
+          SYSTEM_PROMPT = "Compare both descriptions. Return only a phrase that occurs in both."
+          </prompt>
+        usage: *edit_usage
+      - prediction: |
+          <modification>Check the generated answer against both articles before returning it.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              draft = await self.answer_generate(input=problem)
+              text = problem + "\n\nDraft: " + draft["answer"]
+              result = await self.custom(input=text, instruction=prompt_custom.CHECK)
+              return result["response"]
+          </graph>
+          <prompt>
+          CHECK = "Check the draft against both articles. Return only the corrected short answer."
+          </prompt>
+        usage: *edit_usage
+      - prediction: |
+          <modification>Keep just the first nonempty answer line to omit explanations.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              result = await self.answer_generate(input=problem)
+              return result["answer"].strip().splitlines()[0]
+          </graph>
+          <prompt></prompt>
+        usage: *edit_usage
+      - prediction: |
+          <modification>Select between two independently generated candidates.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              drafts = await asyncio.gather(*(self.answer_generate(problem) for _ in range(2)))
+              choice = await self.sc_ensemble(solutions=[draft["answer"] for draft in drafts])
+              return choice["response"]
+          </graph>
+          <prompt></prompt>
+        usage: *edit_usage
+      - prediction: |
+          <modification>Check the first answer line for an incomplete comparison.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              draft = await self.answer_generate(input=problem)
+              line = draft["answer"].strip().splitlines()[0]
+              text = problem + "\n\nProposed answer: " + line
+              result = await self.custom(input=text, instruction=prompt_custom.COMPLETE)
+              return result["response"]
+          </graph>
+          <prompt>
+          COMPLETE = "Check whether the answer covers both subjects. Return the complete short phrase."
+          </prompt>
+        usage: *edit_usage
+      - prediction: |
+          <modification>Skip the second call when the generated answer is already nonempty.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              draft = await self.answer_generate(input=problem)
+              if draft["answer"].strip():
+                  return draft["answer"]
+              text = problem + "\n\nDraft: " + draft["answer"]
+              result = await self.custom(input=text, instruction=prompt_custom.CHECK)
+              return result["response"]
+          </graph>
+          <prompt>
+          CHECK = "Check the draft against both articles. Return only the corrected short answer."
+          </prompt>
+        usage: *edit_usage
+    5ab7180e5542993667793f30:
+      - &stop
+        prediction: STOP
+        usage: {prompt_tokens: 1250, completion_tokens: 10, total_tokens: 1260}
+      - *stop
+      - *stop
+      - *stop
+      - *stop
+      - *stop
+
+  executor:
+    5ab739f5554299110f219ad3:
+      # First execution of W0 through W8, in insertion order.
+      - prediction: English
+        usage: &root_usage {prompt_tokens: 1490, completion_tokens: 6, total_tokens: 1496}
+      - &full
+        prediction: '{"thought":"Both descriptions name the same genre.","answer":"documentary film"}'
+        usage: &generate {prompt_tokens: 1580, completion_tokens: 20, total_tokens: 1600}
+      - prediction: documentary
+        usage: &short {prompt_tokens: 1492, completion_tokens: 8, total_tokens: 1500}
+      - prediction: English
+        usage: &quote {prompt_tokens: 1512, completion_tokens: 8, total_tokens: 1520}
+      - &partial
+        prediction: '{"thought":"The articles describe non-fiction works.","answer":"documentary"}'
+        usage: *generate
+      - &checked
+        prediction: documentary film
+        usage: &review {prompt_tokens: 1590, completion_tokens: 10, total_tokens: 1600}
+      - &lines
+        prediction: '{"thought":"Both films document real events.","answer":"documentary film\nBoth articles give the genre."}'
+        usage: {prompt_tokens: 1670, completion_tokens: 30, total_tokens: 1700}
+      - *partial
+      - &plural
+        prediction: '{"thought":"Both descriptions identify the genre.","answer":"documentary films"}'
+        usage: *generate
+      - prediction: "2"
+        usage: &choice {prompt_tokens: 49, completion_tokens: 1, total_tokens: 50}
+      - *lines
+      - *checked
+      - *partial
+
+      # Rerun the same nine versions. The empty draft takes W8's fallback.
+      - prediction: documentary film
+        usage: *root_usage
+      - *plural
+      - prediction: documentary film
+        usage: *short
+      - prediction: film
+        usage: *quote
+      - *full
+      - *checked
+      - *lines
+      - *full
+      - *partial
+      - prediction: "1"
+        usage: *choice
+      - *lines
+      - prediction: documentary
+        usage: *review
+      - prediction: '{"thought":"The comparison needs another pass.","answer":""}'
+        usage: *generate
+      - *checked
+    5ab7180e5542993667793f30:
+      - prediction: Enos Stanley Kroenke
+        usage: {prompt_tokens: 990, completion_tokens: 14, total_tokens: 1004}

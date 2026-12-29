@@ -47,6 +47,9 @@ class HotpotQABenchmark(BaseBenchmark):
         with data_path.open(encoding="utf-8") as file:
             return {sample["_id"]: sample for sample in json.load(file)}
 
+    def article_titles(self, query_id: str) -> list[str]:
+        return [title for title, _ in self._samples[query_id]["context"]]
+
     def build_problem(self, query_id: str) -> str:
         sample = self._samples[query_id]
         articles = [

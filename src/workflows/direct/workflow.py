@@ -3,14 +3,11 @@
 # @Author  : lingyu
 # @Desc    : Root workflow W0 for direct question answering.
 
-from collections.abc import Awaitable, Callable
+from ..operators import BaseWorkflow
+from . import prompt as prompt_custom
 
-from .prompt import SYSTEM_PROMPT
 
-
-class Workflow:
-    def __init__(self, llm: Callable[[str, str], Awaitable[str]]) -> None:
-        self.llm = llm
-
+class Workflow(BaseWorkflow):
     async def __call__(self, problem: str) -> str:
-        return await self.llm(SYSTEM_PROMPT, problem)
+        result = await self.custom(input=problem, instruction=prompt_custom.SYSTEM_PROMPT)
+        return result["response"]

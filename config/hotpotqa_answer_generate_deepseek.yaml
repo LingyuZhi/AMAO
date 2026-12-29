@@ -1,0 +1,24 @@
+task: HotpotQA
+round_id: 1
+offline: false
+workflow: answer_generate
+concurrency: 16
+
+data:
+  path: data/datasets/hotpot_train_v1.1.json
+  manifest: data/hotpotqa_pilot.json
+  count: 32
+  seed: 42
+  rerun_count: 8
+  rerun_seed: 43
+
+model:
+  provider: DeepSeek
+  base_url: https://api.deepseek.com
+  name: deepseek-flash
+  version: DeepSeek-V4.1-Flash-1214
+  api_key_env: OPENAI_API_KEY
+  decoding:
+    max_tokens: 16384
+    extra_body:
+      thinking: {type: disabled}

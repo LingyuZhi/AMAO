@@ -1,4 +1,5 @@
 /.local/
+/.env
 AGENTS.md
 /data/datasets/
 /runs/

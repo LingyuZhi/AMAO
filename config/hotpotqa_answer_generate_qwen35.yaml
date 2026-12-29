@@ -1,0 +1,24 @@
+task: HotpotQA
+round_id: 1
+offline: false
+workflow: answer_generate
+concurrency: 16
+
+data:
+  path: data/datasets/hotpot_train_v1.1.json
+  manifest: data/hotpotqa_pilot.json
+  count: 32
+  seed: 42
+  rerun_count: 8
+  rerun_seed: 43
+
+model:
+  provider: vLLM
+  base_url: http://127.0.0.1:8000/v1
+  name: Qwen/Qwen3.5-4B
+  version: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+  api_key_env: VLLM_API_KEY
+  decoding:
+    max_tokens: 16384
+    extra_body:
+      chat_template_kwargs: {enable_thinking: false}

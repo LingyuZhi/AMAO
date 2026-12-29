@@ -9,7 +9,6 @@ import asyncio
 import random
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
-from itertools import islice
 from pathlib import Path
 from statistics import fmean
 from typing import TYPE_CHECKING
@@ -53,6 +52,39 @@ def _summarize_batch(planned: int, executions: list[dict]) -> dict:
     }
 
 
+async def run_queries(
+    query_ids: Sequence[str],
+    run_one: Callable[[str], Awaitable[None]],
+    *,
+    concurrency: int,
+) -> None:
+    """Bound in-flight queries and settle all started tasks on interruption."""
+    if concurrency < 1:
+        raise ValueError("concurrency must be positive")
+
+    remaining = iter(query_ids)
+    failure = None
+
+    async def worker() -> None:
+        nonlocal failure
+        try:
+            for query_id in remaining:
+                await run_one(query_id)
+        except (Exception, asyncio.CancelledError) as error:
+            # Cancel siblings before they can start another proposal or rerun.
+            if failure is None:
+                failure = error
+                for task in workers:
+                    if task is not asyncio.current_task() and not task.cancelling():
+                        task.cancel()
+            raise
+
+    workers = [asyncio.create_task(worker()) for _ in range(min(concurrency, len(query_ids)))]
+    await asyncio.gather(*workers, return_exceptions=True)
+    if failure is not None:
+        raise failure
+
+
 class BaseBenchmark(ABC):
     def __init__(self, data_path: str | Path) -> None:
         self._samples = self._load_data(Path(data_path))
@@ -71,45 +103,40 @@ class BaseBenchmark(ABC):
         self,
         query_ids: Sequence[str],
         version: WorkflowVersion,
-        evaluate: Callable[[str, WorkflowVersion], Awaitable[dict]],
+        evaluate: Callable[..., Awaitable[dict]],
         records: RunRecords,
         *,
         concurrency: int = 4,
+        rerun_ids: Sequence[str] = (),
     ) -> dict:
-        """Run one workflow version on the ordered query list and save the summary."""
-        remaining = iter(query_ids)
-        pending = set()
+        """Keep diagnostic repeats separate from the initial evaluation."""
         executions = []
+        reruns = []
         status = "success"
         failure_reason = None
 
         async def run_one(query_id: str) -> None:
             executions.append(await evaluate(query_id, version))
 
+        async def rerun_one(query_id: str) -> None:
+            reruns.append(await evaluate(query_id, version, rerun_of=initial_ids[query_id]))
+
         try:
-            if concurrency < 1:
-                raise ValueError("concurrency must be positive")
-
-            while True:
-                for query_id in islice(remaining, concurrency - len(pending)):
-                    pending.add(asyncio.create_task(run_one(query_id)))
-                if not pending:
-                    break
-
-                done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    task.result()
-                pending.difference_update(done)
+            await run_queries(query_ids, run_one, concurrency=concurrency)
+            if rerun_ids:
+                initial_ids = {e["query_id"]: e["execution_id"] for e in executions}
+                await run_queries(rerun_ids, rerun_one, concurrency=concurrency)
         except (Exception, asyncio.CancelledError) as error:
             status = "cancelled" if isinstance(error, asyncio.CancelledError) else "failed"
             failure_reason = f"{type(error).__name__}: {error}"
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
-            executions.extend(records.interrupted_executions)
+            for item in records.interrupted_executions:
+                target = reruns if item["kind"] == "rerun" else executions
+                target.append(item)
             raise
         finally:
             summary = _summarize_batch(len(query_ids), executions)
+            if rerun_ids:
+                summary["reruns"] = _summarize_batch(len(rerun_ids), reruns)
             summary.update(status=status, failure_reason=failure_reason)
             records.write_summary(summary)
         return summary

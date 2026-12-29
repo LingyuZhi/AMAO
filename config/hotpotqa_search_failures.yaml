@@ -1,0 +1,140 @@
+task: HotpotQA
+round_id: 1
+offline: true
+workflow: direct
+concurrency: 1
+
+data:
+  path: data/datasets/hotpot_train_v1.1.json
+  acceptance_path: data/hotpotqa_acceptance.json
+  count: 1
+  seed: 42
+  rerun_count: 1
+  rerun_seed: 43
+
+orchestrator: &offline_model
+  provider: offline
+  base_url: https://offline.invalid/v1
+  name: offline-orchestrator
+  version: v1
+  api_key_env: VLLM_API_KEY
+  decoding: {temperature: 0, max_tokens: 256}
+
+executor:
+  <<: *offline_model
+  name: offline-executor
+  api_key_env: OPENAI_API_KEY
+
+search:
+  seed: 42
+  max_calls_per_workflow: 8
+
+offline_responses:
+  orchestrator:
+    5ab739f5554299110f219ad3:
+      # P1–P3 test truncation, malformed output and an unchanged root.
+      - prediction: STOP
+        finish_reason: length
+        usage: {prompt_tokens: 2000, completion_tokens: 256, total_tokens: 2256}
+      - prediction: "STOP. No further changes."
+        usage: &short_usage {prompt_tokens: 2000, completion_tokens: 8, total_tokens: 2008}
+      - prediction: |
+          <modification>Document the short answer step.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              # Ask for a short answer.
+              result = await self.custom(input=problem, instruction=prompt_custom.SYSTEM_PROMPT)
+              return result["response"]
+          </graph>
+          <prompt>
+          SYSTEM_PROMPT = "Answer the question using only the provided articles. Give only the short final answer without explanation."
+          </prompt>
+        usage: &edit_usage {prompt_tokens: 2000, completion_tokens: 180, total_tokens: 2180}
+      # P4 changes only the prompt. P5 repeats it. P6 lacks output usage.
+      - &prompt_edit
+        prediction: |
+          <modification>Ask the executor to compare evidence before answering.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              result = await self.custom(input=problem, instruction=prompt_custom.SYSTEM_PROMPT)
+              return result["response"]
+          </graph>
+          <prompt>
+          SYSTEM_PROMPT = "Compare the relevant articles. Give only the short answer."
+          </prompt>
+        usage: *edit_usage
+      - *prompt_edit
+      - prediction: |
+          <modification>Request a short phrase copied from the articles.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              result = await self.custom(input=problem, instruction=prompt_custom.SYSTEM_PROMPT)
+              return result["response"]
+          </graph>
+          <prompt>
+          SYSTEM_PROMPT = "Answer with a short phrase taken directly from the articles."
+          </prompt>
+        usage: *edit_usage
+      # P7–P9 extend W4 with zero calls, a missing result field and nine attempted calls.
+      - prediction: |
+          <modification>Return the input directly to avoid an executor call.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              return problem
+          </graph>
+          <prompt></prompt>
+        usage: *edit_usage
+      - prediction: |
+          <modification>Extract the answer field from the result of Custom.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              result = await self.custom(input=problem, instruction=prompt_custom.SYSTEM_PROMPT)
+              return result["answer"]
+          </graph>
+          <prompt>
+          SYSTEM_PROMPT = "Compare the relevant articles. Give only the short answer."
+          </prompt>
+        usage: *edit_usage
+      - prediction: |
+          <modification>Collect answers in two parallel groups and return the most frequent one.</modification>
+          <graph>
+          async def collect(self, problem: str, count: int) -> list[str]:
+              answers = []
+              for _ in range(count):
+                  result = await self.custom(input=problem, instruction=prompt_custom.SYSTEM_PROMPT)
+                  answers.append(result["response"])
+              return answers
+
+          async def __call__(self, problem: str) -> str:
+              left, right = await asyncio.gather(self.collect(problem, 4), self.collect(problem, 5))
+              answers = left + right
+              return max(answers, key=answers.count)
+          </graph>
+          <prompt>
+          SYSTEM_PROMPT = "Compare the relevant articles. Give only the short answer."
+          </prompt>
+        usage: {prompt_tokens: 2000, completion_tokens: 240, total_tokens: 2240}
+      # P10 stops one traversal. P11 interrupts the batch before reruns.
+      - prediction: STOP
+        usage: *short_usage
+      - {timeout: true}
+  executor:
+    5ab739f5554299110f219ad3:
+      # W0, W4, W6 and W8.
+      - prediction: English
+        usage: {prompt_tokens: 1490, completion_tokens: 6, total_tokens: 1496}
+      - &answer
+        prediction: documentary films
+        usage: {prompt_tokens: 1500, completion_tokens: 8, total_tokens: 1508}
+      - prediction: documentaries
+        usage: {prompt_tokens: 1510}
+      - *answer
+      # W9 shares eight slots across both groups.
+      - *answer
+      - *answer
+      - *answer
+      - *answer
+      - *answer
+      - *answer
+      - *answer
+      - *answer

@@ -1,0 +1,123 @@
+task: HotpotQA
+round_id: 1
+offline: true
+workflow: direct
+concurrency: 2
+
+data:
+  path: data/datasets/hotpot_train_v1.1.json
+  acceptance_path: data/hotpotqa_acceptance.json
+  count: 2
+  seed: 42
+  rerun_count: 1
+  rerun_seed: 43
+
+orchestrator:
+  provider: vLLM
+  base_url: http://127.0.0.1:8000/v1
+  name: Qwen/Qwen3.5-4B
+  version: Qwen3.5-4B
+  api_key_env: VLLM_API_KEY
+  reasoning_parser: qwen3
+  decoding:
+    temperature: 0.6
+    top_p: 0.95
+    presence_penalty: 0.0
+    max_tokens: 16384
+    extra_body:
+      top_k: 20
+      min_p: 0.0
+      repetition_penalty: 1.0
+      chat_template_kwargs: {enable_thinking: true}
+
+executor:
+  provider: DeepSeek
+  base_url: https://api.deepseek.com
+  name: deepseek-flash
+  version: DeepSeek-V4.1-Flash-1214
+  api_key_env: OPENAI_API_KEY
+  decoding:
+    max_tokens: 16384
+    extra_body:
+      thinking: {type: disabled}
+
+search:
+  seed: 42
+  max_nodes: 9
+  max_depth: 3
+  max_children: 3
+  max_proposals: 18
+  max_proposals_per_node: 6
+  max_calls_per_workflow: 8
+  lambda_values: [0, 0.05, 0.10]
+  beta: 0.2
+  quality_target: 1.0
+  cost_multipliers: [1, 2, 4]
+
+# Responses are consumed in request order within each role and query.
+offline_responses:
+  orchestrator:
+    5ab739f5554299110f219ad3: &proposals
+      - prediction: |
+          <modification>Review an evidence plan before asking for the short answer.</modification>
+          <graph>
+          async def __call__(self, problem: str) -> str:
+              plan = await self.custom(input=problem, instruction=prompt_custom.PLAN)
+              review = await self.custom(input=plan["response"], instruction=prompt_custom.REVIEW)
+              context = problem + "\n\nPlan: " + review["response"]
+              result = await self.custom(input=context, instruction=prompt_custom.ANSWER)
+              return result["response"]
+          </graph>
+          <prompt>
+          PLAN = "Outline how to find the relevant evidence in the articles."
+          REVIEW = "Refine the plan to check which passages support the answer."
+          ANSWER = "Follow the plan using only the articles. Give only the short answer."
+          </prompt>
+        reasoning_content: "Consider whether to STOP or improve the evidence check."
+        usage:
+          prompt_tokens: 2000
+          completion_tokens: 300
+          total_tokens: 2300
+          completion_tokens_details: {reasoning_tokens: 50}
+      - &stop
+        prediction: STOP
+        usage: {prompt_tokens: 2100, completion_tokens: 15, total_tokens: 2115}
+      - *stop
+      - *stop
+      - *stop
+      - *stop
+      - *stop
+      - *stop
+      - *stop
+      - *stop
+      - *stop
+      - *stop
+    5ab7180e5542993667793f30: *proposals
+  executor:
+    5ab739f5554299110f219ad3:
+      # W0, followed by the three calls of W1.
+      - prediction: English
+        usage: &root_usage {prompt_tokens: 1490, completion_tokens: 6, total_tokens: 1496}
+      - &plan
+        prediction: Find the relevant titles and compare the evidence.
+        usage: {prompt_tokens: 1500, completion_tokens: 12, total_tokens: 1512}
+      - prediction: Compare the film descriptions in the two articles.
+        usage: &review_usage {prompt_tokens: 45, completion_tokens: 16, total_tokens: 61}
+      - prediction: documentary films
+        usage: &answer_usage {prompt_tokens: 1520, completion_tokens: 8, total_tokens: 1528}
+      # Diagnostic reruns of W0 and W1 in the same order.
+      - prediction: documentaries
+        usage: *root_usage
+      - *plan
+      - prediction: Check which film genre the two descriptions share.
+        usage: *review_usage
+      - prediction: documentary
+        usage: *answer_usage
+    5ab7180e5542993667793f30:
+      - prediction: Kroenke
+        usage: {prompt_tokens: 990, completion_tokens: 14, total_tokens: 1004}
+      - *plan
+      - prediction: Identify the owner named in the company description.
+        usage: *review_usage
+      - prediction: Stan Kroenke
+        usage: *answer_usage
